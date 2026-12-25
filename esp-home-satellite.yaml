@@ -1,0 +1,230 @@
+esphome:
+  name: ha-voice-satellite
+  friendly_name: ha_voice_satellite
+  # includes:
+  #   - sounds/udp_mic_stream.h
+  # on_boot:
+  #   priority: -100
+  #   then:
+  #     - lambda: |-
+  #         mic_udp_init("192.168.2.125", 12345);
+  #         id(mic)->add_data_callback([](const std::vector<uint8_t> &data) {
+  #           mic_udp_send(data.data(), data.size());
+  #         });
+
+esp32:
+  variant: esp32
+  framework:
+    type: esp-idf
+
+logger:
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+ota:
+  - platform: esphome
+
+i2s_audio:
+  - id: i2s_in
+    i2s_lrclk_pin: GPIO25
+    i2s_bclk_pin: GPIO26
+
+microphone:
+  - platform: i2s_audio
+    id: mic
+    adc_type: external
+    i2s_din_pin: GPIO32
+    channel: stereo
+    sample_rate: 16000
+    bits_per_sample: 32bit
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "Fallback Hotspot"
+    password: ••••••••
+
+voice_assistant:
+  microphone:
+    microphone: mic
+    channels: 0
+    gain_factor: 8
+  speaker: dac_speaker
+  use_wake_word: false
+
+  # on_listening:
+  #   # - output.turn_on: wake_led
+  #   - light.turn_on:
+  #         id: wake_rgb
+  #         red: !lambda "return 5 / 255.0;"
+  #         green: !lambda "return 227 / 255.0;"
+  #         blue: !lambda "return 252 / 255.0;"
+  #         brightness: 100%
+  #         transition_length: 500ms
+  #   # - delay: 500ms
+  #   - light.turn_on:
+  #       id: wake_rgb
+  #       effect: "Rotate Cold"
+  # on_end:
+  #   # - output.turn_off: wake_led
+  #   - light.turn_off:
+  #         id: wake_rgb
+  #         # red: !lambda "return 0 / 255.0;"
+  #         # green: !lambda "return 0 / 255.0;"
+  #         # blue: !lambda "return 0 / 255.0;"
+  #         # brightness: 0%
+
+  # on_error:
+  #   # - output.turn_off: wake_led
+  #   - light.turn_on:
+  #         id: wake_rgb
+  #         red: !lambda "return 255 / 255.0;"
+  #         green: !lambda "return 0 / 255.0;"
+  #         blue: !lambda "return 0 / 255.0;"
+  #         brightness: 100%
+
+
+speaker:
+  - platform: i2s_audio
+    id: dac_speaker
+    i2s_audio_id: i2s_in
+    dac_type: external
+    i2s_dout_pin: GPIO22
+    channel: stereo
+    sample_rate: 16000
+    bits_per_sample: 32bit
+
+# output:
+  # - platform: gpio
+  #   pin: GPIO2
+  #   id: wake_led
+
+binary_sensor:
+  # -------------------------------------------------------------------------
+  # Capacitive touch button (TTP223) that starts the voice assistant.
+  # TTP223 jumper A shorted (direct/momentary mode) -> output goes HIGH only
+  # while actively touched, LOW otherwise. VCC->3V3, GND->GND.
+  # This is a tap trigger, not press-and-hold: a single touch calls
+  # voice_assistant.start with silence_detection enabled, so the assistant
+  # stops listening on its own once you stop talking - no release/stop
+  # action needed.
+  # -------------------------------------------------------------------------
+  - platform: gpio
+    pin:
+      number: GPIO13
+      mode:
+        input: true
+    name: "Voice Assistant Trigger"
+    filters:
+      - delayed_on: 300ms
+    on_press:
+      - voice_assistant.start:
+          silence_detection: true
+      # - light.turn_on:
+      #     id: wake_rgb
+      #     green: 100%
+      #     brightness: 100%
+    # on_release:
+    #   - voice_assistant.stop:
+
+output:
+  - platform: ledc
+    pin: GPIO14
+    id: red_channel
+    # inverted: true
+  - platform: ledc
+    pin: GPIO27
+    id: green_channel
+    # inverted: true
+  - platform: ledc
+    pin: GPIO33
+    id: blue_channel
+    # inverted: true
+
+light:
+  - platform: rgb
+    id: wake_rgb
+    name: "Wake LED"
+    red: red_channel
+    green: green_channel
+    blue: blue_channel
+    effects:
+      - pulse:
+          name: "Breathing"
+          transition_length: 1.5s
+          update_interval: 1.5s
+      - lambda:
+          name: "Color Rotation"
+          update_interval: 50ms
+          lambda: |-
+            static float hue = 0;
+            hue += 1.0;
+            if (hue >= 360) hue = 0;
+            float r, g, b;
+            // simple HSV(hue, 1, 1) to RGB conversion
+            float c = 1.0, x = 1.0 - fabs(fmod(hue / 60.0, 2) - 1.0);
+            if (hue < 60)      { r=c; g=x; b=0; }
+            else if (hue < 120){ r=x; g=c; b=0; }
+            else if (hue < 180){ r=0; g=c; b=x; }
+            else if (hue < 240){ r=0; g=x; b=c; }
+            else if (hue < 300){ r=x; g=0; b=c; }
+            else               { r=c; g=0; b=x; }
+            auto call = id(wake_rgb).turn_on();
+            call.set_rgb(r, g, b);
+            call.set_transition_length(0);
+            call.perform();
+      - lambda:
+          name: "Rotate Warm"
+          update_interval: 5ms
+          lambda: |-
+            static float phase = 0;
+            phase += 0.03;
+            if (phase > 6.2832) phase -= 6.2832;
+            float t = (sin(phase) + 1.0) / 2.0;
+            float r1 = 232/255.0, g1 = 5/255.0,  b1 = 252/255.0;
+            float r2 = 252/255.0, g2 = 5/255.0,  b2 = 96/255.0;
+            float r = r1 + (r2 - r1) * t;
+            float g = g1 + (g2 - g1) * t;
+            float b = b1 + (b2 - b1) * t;
+            auto call = id(wake_rgb).turn_on();
+            call.set_rgb(r, g, b);
+            call.set_transition_length(0);
+            call.perform();
+      - lambda:
+          name: "Rotate Cold"
+          update_interval: 8ms
+          lambda: |-
+            static float phase = 0;
+            phase += 0.03;
+            if (phase > 6.2832) phase -= 6.2832;
+            float t = (sin(phase) + 1.0) / 2.0;
+            float r1 = 5/255.0,   g1 = 227/255.0, b1 = 252/255.0;
+            float r2 = 100/255.0, g2 = 5/255.0,   b2 = 252/255.0;
+            float r = r1 + (r2 - r1) * t;
+            float g = g1 + (g2 - g1) * t;
+            float b = b1 + (b2 - b1) * t;
+            auto call = id(wake_rgb).turn_on();
+            call.set_rgb(r, g, b);
+            call.set_transition_length(0);
+            call.perform();
+
+button:
+  # - platform: template
+  #   name: "Test Opening Sound"
+    # on_press:
+      # - script.execute: play_opening
+
+  # - platform: template
+  #   name: "Test Closing Sound"
+    # on_press:
+
+    # script.execute: play_closing
+
+  - platform: template
+    name: "Start Microphone Test"
+    on_press:
+      voice_assistant.start:
+        silence_detection: true
