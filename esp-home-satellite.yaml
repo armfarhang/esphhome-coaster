@@ -1,22 +1,26 @@
 esphome:
   name: ha-voice-satellite
   friendly_name: ha_voice_satellite
-  # includes:
-  #   - sounds/udp_mic_stream.h
-  # on_boot:
-  #   priority: -100
-  #   then:
-  #     - lambda: |-
-  #         mic_udp_init("192.168.2.125", 12345);
-  #         id(mic)->add_data_callback([](const std::vector<uint8_t> &data) {
-  #           mic_udp_send(data.data(), data.size());
-  #         });
-
+  includes:
+    - sounds/udp_mic_stream.h
+    - sounds/listening_beep.h
+  on_boot:
+    priority: -100
+    then:
+      - lambda: |-
+          mic_udp_init("192.168.2.125", 12345);
+          id(mic)->add_data_callback([](const std::vector<uint8_t> &data) {
+            mic_udp_send(data.data(), data.size());
+          });
+      - speaker.volume_set:
+          id: dac_speaker
+          volume: 100%
+ 
 esp32:
   variant: esp32
   framework:
     type: esp-idf
-
+ 
 logger:
 
 api:
@@ -31,12 +35,24 @@ i2s_audio:
     i2s_lrclk_pin: GPIO25
     i2s_bclk_pin: GPIO26
 
+# Piezo buzzer for the "listening" cue. Deliberately NOT routed through the
+# I2S speaker: the mic and speaker share one I2S bus/port (i2s_in above), and
+# that bus can only be claimed by one direction at a time - trying to play a
+# chime through dac_speaker while the mic is actively streaming threw
+# "Parent bus is busy" and stalled both audio paths for seconds. The buzzer
+# sits on its own plain GPIO/PWM channel (added to the output: list below,
+# alongside the RGB channels), completely outside that bus, so it can sound
+# the instant listening starts with zero contention.
+rtttl:
+  output: buzzer_pwm
+  id: buzzer
+
 microphone:
   - platform: i2s_audio
     id: mic
     adc_type: external
     i2s_din_pin: GPIO32
-    channel: stereo
+    channel: left
     sample_rate: 16000
     bits_per_sample: 32bit
 
@@ -55,9 +71,13 @@ voice_assistant:
   speaker: dac_speaker
   use_wake_word: false
 
-  # on_listening:
-  #   # - output.turn_on: wake_led
-  #   - light.turn_on:
+  on_listening:
+    
+    - rtttl.play: "listen:d=16,o=7,b=180:c,e"
+    
+    # Wake LED color-change feedback left disabled - re-enable below if wanted
+    # - output.turn_on: wake_led
+    # - light.turn_on:
   #         id: wake_rgb
   #         red: !lambda "return 5 / 255.0;"
   #         green: !lambda "return 227 / 255.0;"
@@ -68,7 +88,8 @@ voice_assistant:
   #   - light.turn_on:
   #       id: wake_rgb
   #       effect: "Rotate Cold"
-  # on_end:
+  on_end:
+    - rtttl.play: "listen:d=16,o=7,b=180:g,e,c"
   #   # - output.turn_off: wake_led
   #   - light.turn_off:
   #         id: wake_rgb
@@ -143,6 +164,9 @@ output:
     pin: GPIO33
     id: blue_channel
     # inverted: true
+  - platform: ledc
+    pin: GPIO4
+    id: buzzer_pwm
 
 light:
   - platform: rgb
